@@ -1,95 +1,99 @@
 from __future__ import annotations
-import os, threading, uuid
+import json, os, sqlite3, uuid, threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-PROJECTS: dict[str, dict[str, Any]] = {}
-JOBS: dict[str, dict[str, Any]] = {}
-LOCK = threading.RLock()
-app = FastAPI(title="Automated Animation Studio API", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").split(","), allow_methods=["*"], allow_headers=["*"])
+DB_PATH=Path(os.getenv("STUDIO_DB_PATH","/tmp/studio/studio.db"))
+DB_PATH.parent.mkdir(parents=True,exist_ok=True)
+LOCK=threading.RLock()
+app=FastAPI(title="Automated Animation Studio API",version="0.2.0")
+app.add_middleware(CORSMiddleware,allow_origins=os.getenv("CORS_ORIGINS","*").split(","),allow_methods=["GET","POST","PUT"],allow_headers=["*"])
 
+def conn():
+    c=sqlite3.connect(DB_PATH,timeout=30); c.row_factory=sqlite3.Row; return c
+def init_db():
+    with conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,title TEXT NOT NULL,aps TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,status TEXT NOT NULL,progress INTEGER NOT NULL,quality TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,result TEXT,note TEXT)")
+init_db()
 class ProjectIn(BaseModel):
-    title: str
-    aps: dict[str, Any]
-
+    title:str=Field(min_length=1,max_length=160)
+    aps:dict[str,Any]
 class RenderIn(BaseModel):
-    quality: str = "preview"
-
-def validate_aps(aps: dict[str, Any]) -> dict[str, Any]:
-    errors = []
-    if aps.get("schema_version") != "1.0": errors.append("schema_version must be 1.0")
-    if not aps.get("project_id"): errors.append("project_id is required")
-    output = aps.get("output") or {}
-    for key in ("width", "height", "fps"):
-        if not isinstance(output.get(key), (int, float)) or output[key] <= 0:
-            errors.append(f"output.{key} must be positive")
-    scenes = aps.get("scenes")
-    if not isinstance(scenes, list) or not scenes: errors.append("scenes must be a non-empty array")
+    quality:str="preview"
+def validate_aps(a:dict[str,Any])->dict[str,Any]:
+    e=[]; out=a.get("output") or {}; scenes=a.get("scenes")
+    if a.get("schema_version")!="1.0": e.append("schema_version must be 1.0")
+    if not a.get("project_id"): e.append("project_id is required")
+    for k in ("width","height","fps"):
+        v=out.get(k)
+        if not isinstance(v,(int,float)) or isinstance(v,bool) or v<=0: e.append(f"output.{k} must be positive")
+    if not isinstance(scenes,list) or not scenes: e.append("scenes must be a non-empty array")
     else:
-        for i, scene in enumerate(scenes):
-            prefix = f"scenes[{i}]"
-            if not scene.get("id"): errors.append(prefix + ".id is required")
-            if not isinstance(scene.get("duration"), (int, float)) or scene["duration"] <= 0: errors.append(prefix + ".duration must be positive")
-            if scene.get("renderer") not in ("html", "blender", "manim"): errors.append(prefix + ".renderer unsupported")
-            camera = scene.get("camera") or {}
-            if not camera.get("shot"): errors.append(prefix + ".camera.shot is required")
-            if not camera.get("movement"): errors.append(prefix + ".camera.movement must be explicit (use static)")
-    return {"valid": not errors, "errors": errors, "warnings": []}
-
+        for i,s in enumerate(scenes):
+            p=f"scenes[{i}]"; cam=s.get("camera") or {}
+            if not s.get("id"): e.append(p+".id is required")
+            if not isinstance(s.get("duration"),(int,float)) or s["duration"]<=0: e.append(p+".duration must be positive")
+            if s.get("renderer") not in ("html","blender","manim"): e.append(p+".renderer unsupported")
+            if not cam.get("shot"): e.append(p+".camera.shot is required")
+            if not cam.get("movement"): e.append(p+".camera.movement must be explicit (static if no movement)")
+            if cam.get("secondary_movement"): e.append(p+".camera allows exactly one independent movement")
+    return {"valid":not e,"errors":e,"warnings":[]}
+def project_dict(r):
+    d=dict(r); d["aps"]=json.loads(d["aps"]); return d
+def job_dict(r): return dict(r)
 @app.get("/health")
-def health(): return {"status": "ok", "version": app.version}
-
+def health(): return {"status":"ok","version":app.version,"database":"sqlite"}
+@app.get("/api/status")
+def status(): return {"api":"ok","database":"sqlite","queue":os.getenv("QUEUE_MODE","local"),"renderer":"playwright_ffmpeg" if os.getenv("RENDER_ENABLED")=="true" else "not_configured"}
 @app.post("/api/validate")
-def validate(payload: dict[str, Any]): return validate_aps(payload.get("aps", {}))
-
+def validate(payload:dict[str,Any]): return validate_aps(payload.get("aps",{}))
 @app.get("/api/projects")
 def list_projects():
-    with LOCK: return {"items": list(PROJECTS.values())}
-
+    with conn() as c: rows=c.execute("SELECT * FROM projects ORDER BY created_at DESC").fetchall()
+    return {"items":[project_dict(r) for r in rows]}
 @app.post("/api/projects")
-def create_project(data: ProjectIn):
-    result = validate_aps(data.aps)
-    if not result["valid"]: raise HTTPException(422, detail=result)
-    pid = "prj_" + uuid.uuid4().hex[:12]
-    item = {"id": pid, "title": data.title, "aps": data.aps, "created_at": datetime.now(timezone.utc).isoformat()}
-    with LOCK: PROJECTS[pid] = item
-    return item
-
+def create_project(d:ProjectIn):
+    v=validate_aps(d.aps)
+    if not v["valid"]: raise HTTPException(422,detail=v)
+    now=datetime.now(timezone.utc).isoformat(); pid="prj_"+uuid.uuid4().hex[:12]
+    with conn() as c: c.execute("INSERT INTO projects VALUES(?,?,?,?,?)",(pid,d.title,json.dumps(d.aps),now,now))
+    with conn() as c: r=c.execute("SELECT * FROM projects WHERE id=?",(pid,)).fetchone()
+    return project_dict(r)
 @app.get("/api/projects/{pid}")
-def get_project(pid: str):
-    with LOCK: item = PROJECTS.get(pid)
-    if not item: raise HTTPException(404, "Project not found")
-    return item
-
+def get_project(pid:str):
+    with conn() as c: r=c.execute("SELECT * FROM projects WHERE id=?",(pid,)).fetchone()
+    if not r: raise HTTPException(404,"Project not found")
+    return project_dict(r)
 @app.put("/api/projects/{pid}")
-def update_project(pid: str, data: ProjectIn):
-    result = validate_aps(data.aps)
-    if not result["valid"]: raise HTTPException(422, detail=result)
-    with LOCK:
-        if pid not in PROJECTS: raise HTTPException(404, "Project not found")
-        PROJECTS[pid].update(title=data.title, aps=data.aps)
-        return PROJECTS[pid]
-
+def update_project(pid:str,d:ProjectIn):
+    v=validate_aps(d.aps)
+    if not v["valid"]: raise HTTPException(422,detail=v)
+    now=datetime.now(timezone.utc).isoformat()
+    with conn() as c: cur=c.execute("UPDATE projects SET title=?,aps=?,updated_at=? WHERE id=?",(d.title,json.dumps(d.aps),now,pid))
+    if not cur.rowcount: raise HTTPException(404,"Project not found")
+    return get_project(pid)
 @app.post("/api/projects/{pid}/render")
-def queue_render(pid: str, data: RenderIn):
-    with LOCK:
-        project = PROJECTS.get(pid)
-        if not project: raise HTTPException(404, "Project not found")
-        jid = "job_" + uuid.uuid4().hex[:12]
-        job = {"id": jid, "project_id": pid, "project_title": project["title"], "status": "queued", "progress": 0, "quality": data.quality, "created_at": datetime.now(timezone.utc).isoformat(), "note": "Queue adapter not configured; starter placeholder."}
-        JOBS[jid] = job
-        return job
-
+def queue_render(pid:str,d:RenderIn):
+    if d.quality not in ("preview","final"): raise HTTPException(422,"quality must be preview or final")
+    with conn() as c: p=c.execute("SELECT id,title,aps FROM projects WHERE id=?",(pid,)).fetchone()
+    if not p: raise HTTPException(404,"Project not found")
+    jid="job_"+uuid.uuid4().hex[:12]; now=datetime.now(timezone.utc).isoformat()
+    mode=os.getenv("QUEUE_MODE","local")
+    with conn() as c:
+        c.execute("INSERT INTO jobs(id,project_id,status,progress,quality,created_at,updated_at,note) VALUES(?,?,?,?,?,?,?,?)",(jid,pid,"queued",0,d.quality,now,now,"Waiting for configured render worker" if mode!="local" else "Local queue record created; worker execution is not enabled."))
+    with conn() as c: j=c.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
+    return job_dict(j)
 @app.get("/api/render-jobs")
 def list_jobs():
-    with LOCK: return {"items": list(JOBS.values())[::-1]}
-
+    with conn() as c: rows=c.execute("SELECT * FROM jobs ORDER BY created_at DESC").fetchall()
+    return {"items":[job_dict(r) for r in rows]}
 @app.get("/api/render-jobs/{jid}")
-def get_job(jid: str):
-    with LOCK: job = JOBS.get(jid)
-    if not job: raise HTTPException(404, "Job not found")
-    return job
+def get_job(jid:str):
+    with conn() as c: j=c.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
+    if not j: raise HTTPException(404,"Job not found")
+    return job_dict(j)

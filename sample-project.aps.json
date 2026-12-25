@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "project_id": "loaf-sample",
+  "title": "Sample animation",
+  "output": {"width": 1080, "height": 1920, "fps": 30, "format": "mp4"},
+  "scenes": [{
+    "id": "scene-01",
+    "duration": 2,
+    "renderer": "html",
+    "story_beat": "hook",
+    "emotion": "tension",
+    "camera": {"shot": "close_up", "lens_mm": 85, "aperture": 1.8, "angle": "eye_level", "movement": "slow_push_in"},
+    "lighting": {"style": "soft_diffused"},
+    "elements": [
+      {"type": "background", "color": "#18212b"},
+      {"type": "text", "content": "AUTOMATED\\nANIMATION STUDIO", "animation": "fade_up"}
+    ]
+  }]
+}

@@ -8,6 +8,6 @@
     "project_id":{"type":"string","minLength":1},
     "title":{"type":"string"},
     "output":{"type":"object","required":["width","height","fps"],"properties":{"width":{"type":"integer","minimum":16},"height":{"type":"integer","minimum":16},"fps":{"type":"number","exclusiveMinimum":0,"maximum":120},"format":{"enum":["mp4"]}}},
-    "scenes":{"type":"array","minItems":1,"items":{"type":"object","required":["id","duration","renderer","camera"],"properties":{"id":{"type":"string"},"duration":{"type":"number","exclusiveMinimum":0},"renderer":{"enum":["html","blender","manim"]},"story_beat":{"type":"string"},"emotion":{"type":"string"},"camera":{"type":"object","required":["shot","movement"],"properties":{"shot":{"type":"string"},"movement":{"type":"string"},"lens_mm":{"type":"number"},"aperture":{"type":"number"},"angle":{"type":"string"}}},"elements":{"type":"array"}}}}
+    "scenes":{"type":"array","minItems":1,"items":{"type":"object","required":["id","duration","renderer","camera"],"properties":{"id":{"type":"string"},"duration":{"type":"number","exclusiveMinimum":0},"renderer":{"enum":["html","blender","manim"]},"story_beat":{"type":"string"},"emotion":{"type":"string"},"camera":{"type":"object","required":["shot","movement"],"properties":{"shot":{"type":"string"},"movement":{"type":"string"},"lens_mm":{"type":"number"},"aperture":{"type":"number"},"angle":{"type":"string"}}},"lighting":{"type":"object"},"elements":{"type":"array"}}}}
   }
 }

@@ -5,4 +5,5 @@ COPY apps/api/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY . /app
 ENV STUDIO_DB_PATH=/tmp/studio/studio.db
+ENV STUDIO_OUTPUT_DIR=/tmp/studio/outputs
 CMD ["uvicorn","apps.api.main:app","--host","0.0.0.0","--port","8080"]
